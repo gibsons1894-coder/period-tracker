@@ -2318,3 +2318,9 @@ html, body {
 .sl-icon-btn.sm { width: 40px; font-size: 22px; }
 .sl-play-body.tall .sl-others { min-height: 0; margin-bottom: 4px; }
 .sl-play-body.tall .sl-board-wrap { padding: 0; border-radius: 10px; }
+
+/* 메모 없이 색상만 선택한 날: 메모 한 줄 높이의 색 막대 */
+.memo-preview.memo-color-only {
+  display: block;
+  height: 15.5px; /* 메모 글자 한 줄 강조와 같은 높이 */
+}

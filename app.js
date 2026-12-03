@@ -911,6 +911,12 @@ function renderCalendar(year, month) {
         m.appendChild(dot);
       }
       ind.appendChild(m);
+    } else if ((data.memoColors || {})[dateStr]) {
+      // 메모 없이 색상만 고른 날도 그 색상을 달력에 표시
+      const c = document.createElement('div');
+      c.className = 'memo-preview memo-preview-hl memo-color-only';
+      c.style.background = data.memoColors[dateStr];
+      ind.appendChild(c);
     }
 
     if (ind.children.length) cell.appendChild(ind);
