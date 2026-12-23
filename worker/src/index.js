@@ -28,6 +28,49 @@ function kstTimeToUtcMinutes(timeStr) {
   return ((h * 60 + m) - 9 * 60 + 24 * 60) % (24 * 60);
 }
 
+
+// ── 식약처 식품영양성분 검색 (시중 가공식품 포함) ─────────────
+// 인증키는 워커 비밀값 FOOD_API_KEY (npx wrangler secret put FOOD_API_KEY)
+const num = v => {
+  const n = parseFloat(String(v ?? '').replace(/,/g, ''));
+  return isFinite(n) ? n : null;
+};
+function itemsOf(json) {
+  const body = json?.response?.body ?? json?.body ?? {};
+  let items = body.items ?? [];
+  if (items && !Array.isArray(items)) items = items.item ?? [];
+  return Array.isArray(items) ? items : [items];
+}
+async function getJson(url) {
+  const r = await fetch(url, { headers: { Accept: 'application/json' } });
+  const text = await r.text();
+  try { return JSON.parse(text); } catch (e) { throw new Error(text.slice(0, 200)); } // 키 오류 등은 XML로 옴
+}
+// 전국통합식품영양성분정보(가공식품) 표준데이터
+async function searchProcessed(key, q) {
+  const u = `https://api.data.go.kr/openapi/tn_pubr_public_nutri_process_info_api?serviceKey=${encodeURIComponent(key)}`
+    + `&pageNo=1&numOfRows=30&type=json&foodNm=${encodeURIComponent(q)}`;
+  const json = await getJson(u);
+  return { raw: json, list: itemsOf(json).map(it => ({
+    name: it.foodNm, maker: it.mfrNm || it.distNm || it.imptNm || '',
+    base: num(it.nutConSrtrQua) || 100, kcal: num(it.enerc),
+    p: num(it.prot), f: num(it.fatce), c: num(it.chocdf),
+    weight: num(it.foodSize), src: 'std',
+  })) };
+}
+// 식품의약품안전처_식품영양성분DB정보
+async function searchNutriDb(key, q) {
+  const u = `https://apis.data.go.kr/1471000/FoodNtrCpntDbInfo03/getFoodNtrCpntDbInq03?serviceKey=${encodeURIComponent(key)}`
+    + `&pageNo=1&numOfRows=30&type=json&FOOD_NM_KR=${encodeURIComponent(q)}`;
+  const json = await getJson(u);
+  return { raw: json, list: itemsOf(json).map(it => ({
+    name: it.FOOD_NM_KR, maker: it.MAKER_NM || it.IMP_MANUFAC_NM || '',
+    base: num(it.SERVING_SIZE) || num(it.NUTRI_AMOUNT_SERVING) || 100, kcal: num(it.AMT_NUM1),
+    p: num(it.AMT_NUM3), f: num(it.AMT_NUM4), c: num(it.AMT_NUM6),
+    weight: num(it.Z10500), src: 'db',
+  })) };
+}
+
 export default {
   // ── HTTP routes ───────────────────────────────────────
   async fetch(request, env) {
@@ -88,6 +131,48 @@ export default {
       const raw = await env.SUBSCRIPTIONS.get(`sync-${code}`);
       if (!raw) return res({ data: null });
       return res(JSON.parse(raw));
+    }
+
+    // GET /food/search?q=닭가슴살  → { items: [{ name, maker, base, kcal, p, f, c, weight }] }
+    //   base: 영양성분 기준량(g/ml), kcal·p·f·c: base 기준, weight: 제품 1개 중량(g) — 없으면 null
+    //   &debug=1 이면 원본 응답도 함께 반환 (필드 확인용)
+    if (request.method === 'GET' && pathname === '/food/search') {
+      const params = new URL(request.url).searchParams;
+      const q = (params.get('q') || '').trim().slice(0, 40);
+      if (q.length < 2) return res({ items: [] });
+      if (!env.FOOD_API_KEY) return res({ error: 'FOOD_API_KEY not set' }, 503);
+      const debug = params.get('debug') === '1';
+      const cache = caches.default;
+      const cacheKey = new Request(`https://food-cache/${encodeURIComponent(q)}`);
+      if (!debug) {
+        const hit = await cache.match(cacheKey);
+        if (hit) return new Response(hit.body, { headers: { 'Content-Type': 'application/json', ...CORS } });
+      }
+      const results = await Promise.allSettled([searchProcessed(env.FOOD_API_KEY, q), searchNutriDb(env.FOOD_API_KEY, q)]);
+      const seen = new Set();
+      const items = [];
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue;
+        for (const it of r.value.list) {
+          if (!it.name || it.kcal == null) continue;
+          const k = `${it.name}|${it.maker}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          items.push(it);
+        }
+      }
+      const out = { items: items.slice(0, 40) };
+      if (debug) {
+        out.debug = results.map(r => r.status === 'fulfilled'
+          ? { ok: true, sample: itemsOf(r.value.raw).slice(0, 2), header: r.value.raw?.response?.header ?? r.value.raw?.header }
+          : { ok: false, error: String(r.reason?.message || r.reason) });
+        return res(out);
+      }
+      const resp = res(out);
+      await cache.put(cacheKey, new Response(JSON.stringify(out), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=86400' },
+      }));
+      return resp;
     }
 
     return res({ error: 'not found' }, 404);

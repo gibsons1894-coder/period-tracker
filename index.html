@@ -102,6 +102,12 @@
           <button id="toggleGame" class="action-btn activity-btn game-btn">🎮 게임 기록</button>
         </div>
       </div>
+      <div class="diet-section">
+        <div class="modal-section-label">식단</div>
+        <button id="dietBtn" class="action-btn diet-btn" onclick="openDiet(selectedDate)">
+          <span>🍽 식단 기록</span><span id="dietSummary" class="diet-summary"></span>
+        </button>
+      </div>
       <div class="memo-section">
         <div class="memo-label-row">
           <label for="memoInput">메모</label>
@@ -327,5 +333,7 @@
 <script src="app.js"></script>
 <script src="slither-puzzles.js"></script>
 <script src="slither.js"></script>
+<script src="diet-foods.js"></script>
+<script src="diet.js"></script>
 </body>
 </html>
