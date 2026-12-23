@@ -162,7 +162,7 @@ export default {
         const hit = await cache.match(cacheKey);
         if (hit) return new Response(hit.body, { headers: { 'Content-Type': 'application/json', ...CORS } });
       }
-      const results = await Promise.allSettled([searchProcessed(env.FOOD_API_KEY, q), searchNutriDb(env.FOOD_API_KEY, q)]);
+      const results = await Promise.allSettled([searchProcessed(String(env.FOOD_API_KEY).trim(), q), searchNutriDb(String(env.FOOD_API_KEY).trim(), q)]);
       const seen = new Set();
       const items = [];
       for (const r of results) {
