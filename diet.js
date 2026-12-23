@@ -251,7 +251,8 @@
     const meals = {};
     for (const [d, list] of Object.entries(me.meals)) if (d >= cutoff && list.length) meals[d] = list;
     const p = profile();
-    return { playerId: p.playerId, nickname: p.nickname || '', goal: me.goal, meals, myFoods: me.myFoods, updatedAt: me.updatedAt };
+    return { playerId: p.playerId, nickname: p.nickname || '', goal: me.goal, macros: macrosFor(me.goal, me.body),
+      meals, myFoods: me.myFoods, updatedAt: me.updatedAt };
   }
   function writeMine() {
     if (typeof data !== 'object' || !data) return;
@@ -319,6 +320,29 @@
     if (plan < 0 && goal < floor) { goal = floor; floored = true; }
     return { bmr: Math.round(bmr), tdee: Math.round(tdee), goal: Math.round(goal / 10) * 10, floored };
   }
+
+  // 하루 탄단지 목표 (g)
+  //  단백질: 운동 중 기준 몸무게 1kg당 감량 1.8g · 유지 1.6g · 증량 1.8g
+  //  지방: 목표 칼로리의 25%, 탄수화물: 나머지
+  //  몸무게를 모르면 탄 50% · 단 25% · 지 25% 비율로 나눔
+  function macrosFor(goal, body) {
+    if (!(goal > 0)) return null;
+    let p, f, c;
+    if (body && body.weight > 0) {
+      const perKg = body.plan === 0 ? 1.6 : 1.8;
+      p = body.weight * perKg;
+      f = goal * 0.25 / 9;
+      c = (goal - p * 4 - f * 9) / 4;
+      if (c < goal * 0.3 / 4) {             // 탄수화물이 너무 적어지면 단백질을 줄여 최소 30% 확보
+        c = goal * 0.3 / 4;
+        p = (goal - c * 4 - f * 9) / 4;
+      }
+    } else {
+      c = goal * 0.5 / 4; p = goal * 0.25 / 4; f = goal * 0.25 / 9;
+    }
+    return { c: Math.round(c), p: Math.round(p), f: Math.round(f) };
+  }
+  function macroText(m) { return m ? `탄 ${m.c}g · 단 ${m.p}g · 지 ${m.f}g` : ''; }
 
   // ── 화면 ──────────────────────────────────────────────
   function ensureRoot() {
@@ -471,7 +495,7 @@
     toast(unknown ? `칼로리를 모르는 음식 ${unknown}개 — 눌러서 고쳐 주세요` : `${items.length}개 추가했어요`);
   }
 
-  function personCard(name, list, goal, isMe) {
+  function personCard(name, list, goal, isMe, macros) {
     const total = totalOf(list);
     const pct = goal ? Math.min(100, Math.round(100 * total / goal)) : 0;
     const over = goal && total > goal;
@@ -480,6 +504,7 @@
       <div class="dt-person-kcal${over ? ' over' : ''}">${fmtK(total)}<span> kcal</span></div>
       ${goal ? `<div class="dt-bar"><span style="width:${pct}%"></span></div><div class="dt-goal">목표 ${fmtK(goal)}${over ? ` · ${fmtK(total - goal)} 초과` : ` · ${fmtK(goal - total)} 남음`}</div>`
              : (isMe ? '<div class="dt-goal">목표 칼로리 계산 ›</div>' : '<div class="dt-goal">&nbsp;</div>')}
+      ${macros ? `<div class="dt-macros">${macroText(macros)}</div>` : ''}
     </button>`;
   }
 
@@ -515,8 +540,8 @@
     const p = profile();
     const mine = me.meals[curDate] || [];
     const os = others();
-    root.querySelector('#dtSummary').innerHTML = `<div class="dt-people">${personCard(p.nickname || '나', mine, me.goal, true)}${
-      os.map(o => personCard(o.nickname || '이름 없음', (o.meals || {})[curDate], o.goal, false)).join('')}</div>`;
+    root.querySelector('#dtSummary').innerHTML = `<div class="dt-people">${personCard(p.nickname || '나', mine, me.goal, true, macrosFor(me.goal, me.body))}${
+      os.map(o => personCard(o.nickname || '이름 없음', (o.meals || {})[curDate], o.goal, false, o.macros)).join('')}</div>`;
     root.querySelector('#dtLists').innerHTML =
       `<div class="dt-section"><div class="dt-section-title">내 기록</div>${mealGroups(mine, true)}</div>` +
       os.map(o => `<div class="dt-section"><div class="dt-section-title">${esc(o.nickname || '이름 없음')}의 기록${
@@ -721,7 +746,7 @@
     const b = Object.assign({ sex: '', age: '', height: '', weight: '', activity: 1.55, plan: -500 }, me.body || {});
     sheet(`
       <div class="dt-sheet-title">목표 칼로리 계산</div>
-      <div class="dt-sheet-sub">키·몸무게·나이는 이 기기에만 저장되고, 공유되는 건 목표 칼로리뿐이에요</div>
+      <div class="dt-sheet-sub">키·몸무게·나이는 이 기기에만 저장되고, 공유되는 건 목표 칼로리와 탄단지 목표뿐이에요</div>
       <div class="dt-field"><span>성별</span><div class="dt-seg">
         <button class="dt-unit" data-s="sex" data-v="f">여성</button><button class="dt-unit" data-s="sex" data-v="m">남성</button></div></div>
       <div class="dt-grid3">
@@ -757,6 +782,10 @@
                <div><span>하루 소모량</span><b>${fmtK(r.tdee)} kcal</b></div>
              </div>
              <div class="dt-result-goal">하루 목표 <b>${fmtK(r.goal)}</b> kcal</div>
+             ${(m => `<div class="dt-macro-goal">
+               <div><span>탄수화물</span><b>${m.c}g</b></div>
+               <div><span>단백질</span><b>${m.p}g</b></div>
+               <div><span>지방</span><b>${m.f}g</b></div></div>`)(macrosFor(r.goal, b))}
              ${r.floored ? `<div class="dt-result-note">너무 적게 먹지 않도록 ${b.sex === 'm' ? '남성 1,500' : '여성 1,200'}kcal 아래로는 내리지 않았어요</div>` : ''}`
           : '<div class="dt-result-empty">성별·나이·키·몸무게를 입력하면 계산돼요</div>';
       };
@@ -779,7 +808,8 @@
           me.goal = r.goal;
           changed();
           closeIt();
-          toast(`목표 ${fmtK(r.goal)}kcal로 설정했어요`);
+          const mm = macrosFor(r.goal, me.body);
+          toast(`목표 ${fmtK(r.goal)}kcal · ${macroText(mm)}`);
         }
       });
     }, { modal: first });
@@ -906,4 +936,5 @@
   window.dietSearch = searchFoods;   // 테스트·디버그용
   window.dietParse = parseInput;
   window.dietCalcGoal = calcGoal;
+  window.dietMacros = macrosFor;
 })();

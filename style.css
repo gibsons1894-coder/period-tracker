@@ -2490,3 +2490,11 @@ html, body {
 .dt-result-goal b { font-size: 28px; font-weight: 800; color: var(--color-primary-dark); letter-spacing: -0.5px; }
 .dt-result-note { font-size: 12px; color: #B26A00; text-align: center; margin-top: 4px; }
 .dt-result-empty { font-size: 13px; color: #AEAEB2; text-align: center; padding: 6px 0; }
+
+/* 식단: 탄단지 목표 */
+.dt-macros { font-size: 11px; color: #8E8E93; margin-top: 3px; }
+.dt-person.me .dt-macros { color: #A0506E; }
+.dt-macro-goal { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.dt-macro-goal div { background: #fff; border-radius: 10px; padding: 8px 4px; text-align: center; }
+.dt-macro-goal span { display: block; font-size: 11px; color: #8E8E93; }
+.dt-macro-goal b { font-size: 17px; font-weight: 800; }
