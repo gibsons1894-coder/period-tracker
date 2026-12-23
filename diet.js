@@ -285,7 +285,7 @@
     const p = profile();
     me.gifts = me.gifts.filter(g => g.date >= cutoff);
     return { playerId: p.playerId, nickname: p.nickname || '', goal: me.goal, macros: macrosFor(me.goal, me.body),
-      meals, myFoods: me.myFoods, gifts: me.gifts, imported: me.imported.slice(-500), updatedAt: me.updatedAt };
+      meals, myFoods: me.myFoods, favs: me.favs, gifts: me.gifts, imported: me.imported.slice(-500), updatedAt: me.updatedAt };
   }
   function writeMine() {
     if (typeof data !== 'object' || !data) return;
@@ -526,8 +526,18 @@
       const favs = me.favs.map(findFood).filter(Boolean);
       html += `<div class="dt-dd-label">⭐ 즐겨찾기</div>`;
       html += favs.length ? favs.map(row).join('') : '<div class="dt-dd-empty">검색 결과에서 ☆를 누르면 여기에 나와요</div>';
-      const recent = recentFoods().filter(f => !me.favs.includes(f.name)).slice(0, 6);
+      // 상대 즐겨찾기 (내 즐겨찾기에 없는 것만)
+      for (const o of others()) {
+        const theirs = (o.favs || []).filter(n => !me.favs.includes(n)).map(findFood).filter(Boolean);
+        if (theirs.length) html += `<div class="dt-dd-label">👥 ${esc(o.nickname || '상대')}의 즐겨찾기</div>` + theirs.slice(0, 10).map(row).join('');
+      }
+      const shown = new Set([...me.favs, ...others().flatMap(o => o.favs || [])]);
+      const recent = recentFoods().filter(f => !shown.has(f.name)).slice(0, 6);
       if (recent.length) html += `<div class="dt-dd-label">최근 먹은 음식</div>` + recent.map(row).join('');
+      recent.forEach(f => shown.add(f.name));
+      // 직접 추가한 음식 (나·상대 모두, 시중 상품 포함)
+      const customs = allFoods().filter(f => (f.own || f.by) && !shown.has(f.name)).slice(0, 12);
+      if (customs.length) html += `<div class="dt-dd-label">✍️ 직접 추가한 음식 (함께 사용)</div>` + customs.map(row).join('');
       html += `<button class="dt-dd-add" data-act="newfood">＋ 음식 직접 추가</button>`;
     } else {
       const res = searchFoods(q);
