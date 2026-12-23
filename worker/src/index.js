@@ -35,11 +35,25 @@ const num = v => {
   const n = parseFloat(String(v ?? '').replace(/,/g, ''));
   return isFinite(n) ? n : null;
 };
+// 응답 구조가 API마다 달라서, 객체 배열(또는 item 객체)을 깊이 우선으로 찾음
 function itemsOf(json) {
-  const body = json?.response?.body ?? json?.body ?? {};
-  let items = body.items ?? [];
-  if (items && !Array.isArray(items)) items = items.item ?? [];
-  return Array.isArray(items) ? items : [items];
+  const seen = new Set();
+  const walk = (v, depth) => {
+    if (!v || typeof v !== 'object' || depth > 6 || seen.has(v)) return null;
+    seen.add(v);
+    if (Array.isArray(v)) return v.length && typeof v[0] === 'object' ? v : null;
+    for (const k of ['items', 'item', 'body', 'response', 'data', 'row']) {
+      if (k in v) {
+        const val = v[k];
+        if (k === 'item' && val && typeof val === 'object' && !Array.isArray(val)) return [val];
+        const r = walk(val, depth + 1);
+        if (r) return r;
+      }
+    }
+    for (const val of Object.values(v)) { const r = walk(val, depth + 1); if (r) return r; }
+    return null;
+  };
+  return walk(json, 0) || [];
 }
 async function getJson(url) {
   const r = await fetch(url, { headers: { Accept: 'application/json' } });
@@ -164,7 +178,7 @@ export default {
       const out = { items: items.slice(0, 40) };
       if (debug) {
         out.debug = results.map(r => r.status === 'fulfilled'
-          ? { ok: true, sample: itemsOf(r.value.raw).slice(0, 2), header: r.value.raw?.response?.header ?? r.value.raw?.header }
+          ? { ok: true, sample: itemsOf(r.value.raw).slice(0, 2), raw: JSON.stringify(r.value.raw).slice(0, 1500) }
           : { ok: false, error: String(r.reason?.message || r.reason) });
         return res(out);
       }
