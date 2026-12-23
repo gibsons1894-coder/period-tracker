@@ -383,6 +383,7 @@ function _applyServerData(serverData, ts) {
   localStorage.setItem(SYNC_TS_KEY, ts);
   renderCalendar(currentYear, currentMonth);
   updateCycleInfoBar();
+  if (typeof selectedDate !== 'undefined' && selectedDate) renderDietSummary(selectedDate);
   _isSyncing = false;
 }
 
@@ -767,9 +768,13 @@ function toggleCoupleTooltip(e) {
 }
 
 // ── Calendar rendering ─────────────────────────────────
+// 마지막으로 달력을 그린 시점의 '오늘' — 날짜가 바뀌었는지 판단용
+let _renderedToday = null;
+
 function renderCalendar(year, month) {
   currentYear = year;
   currentMonth = month;
+  _renderedToday = toDateStr(new Date());
 
   const MONTH_NAMES = ['1월','2월','3월','4월','5월','6월','7월','8월','9월','10월','11월','12월'];
   document.getElementById('monthTitle').textContent = `${year}년 ${MONTH_NAMES[month]}`;
@@ -1211,6 +1216,8 @@ function openDayModal(dateStr) {
   _pendingAnniversaryLabel = null;
   updateMemoAnniversaryChips();
 
+  renderDietSummary(dateStr);
+
   // 색상 피커
   const mcp = document.getElementById('memoColorPicker');
   mcp.classList.remove('hidden');
@@ -1222,6 +1229,16 @@ function openDayModal(dateStr) {
   memoInput.style.borderColor = curColor || '';
 
   _dm.classList.remove('hidden');
+}
+
+// 날짜 창의 식단 요약: "시아 1,240 · 지수 980 kcal"
+function renderDietSummary(dateStr) {
+  const el = document.getElementById('dietSummary');
+  if (!el || !window.dietDaySummary) return;
+  const rows = window.dietDaySummary(dateStr).filter(r => r.count > 0);
+  el.textContent = rows.length
+    ? rows.map(r => `${r.name} ${Math.round(r.kcal).toLocaleString('ko-KR')}`).join(' · ') + ' kcal'
+    : '';
 }
 
 function _closeModal(id, callback) {
@@ -2713,6 +2730,31 @@ async function registerSW() {
   }
 }
 
+// ── 날짜 변경 감지 ─────────────────────────────────────
+// 자정이 지나거나 다음 날 앱으로 돌아왔을 때, 다른 변경사항이 없어도
+// 오늘 표시·주기 정보가 새 날짜로 넘어가도록 다시 그림
+function checkDayRollover() {
+  const today = toDateStr(new Date());
+  if (!_renderedToday || today === _renderedToday) return;
+  const [py, pm] = _renderedToday.split('-').map(Number);
+  let y = currentYear, m = currentMonth;
+  // 어제가 들어 있던 달을 보고 있었다면 오늘이 있는 달로 따라감 (말일 → 1일)
+  if (currentYear === py && currentMonth === pm - 1) {
+    const now = new Date();
+    y = now.getFullYear();
+    m = now.getMonth();
+  }
+  renderCalendar(y, m);
+  updateCycleInfoBar();
+  try { checkAndNotify(); } catch (e) { /* 알림 미지원 브라우저 */ }
+}
+
+function scheduleMidnightCheck() {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+  setTimeout(() => { checkDayRollover(); scheduleMidnightCheck(); }, next - now);
+}
+
 // ── Init ───────────────────────────────────────────────
 function init() {
   loadData();
@@ -2818,8 +2860,13 @@ function init() {
   // 포그라운드로 돌아오면 서버에 새 내용이 있는지 확인
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushPendingChanges();
-    else syncLoad();
+    else { checkDayRollover(); syncLoad(); }
   });
+  // 날짜 변경 감지: 자정 타이머 + 포커스 복귀 + 1분 주기 (백그라운드에서 타이머가 멈춘 경우 대비)
+  scheduleMidnightCheck();
+  window.addEventListener('focus', checkDayRollover);
+  window.addEventListener('pageshow', checkDayRollover);
+  setInterval(checkDayRollover, 60000);
   window.addEventListener('pagehide', flushPendingChanges);
 
   // 뒤로가기 제스처 처리 (모달 닫기 / 다이어리→캘린더 전환)
@@ -2829,6 +2876,7 @@ function init() {
       const el = document.getElementById(id);
       return el && !el.classList.contains('hidden') && !el.classList.contains('closing');
     };
+    if (window.dietBack && window.dietBack()) { history.pushState(null, ''); return; }
     if (window.slitherBack && window.slitherBack()) { history.pushState(null, ''); return; }
     if (isOpen('dayModal'))         { closeDayModal();    history.pushState(null, ''); return; }
     if (isOpen('statsModal'))       { closeStats();       history.pushState(null, ''); return; }
