@@ -2498,3 +2498,5 @@ html, body {
 .dt-macro-goal div { background: #fff; border-radius: 10px; padding: 8px 4px; text-align: center; }
 .dt-macro-goal span { display: block; font-size: 11px; color: #8E8E93; }
 .dt-macro-goal b { font-size: 17px; font-weight: 800; }
+.dt-tag.shop { color: #1565C0; background: #E3F2FD; }
+.dt-tag { display: inline-block; white-space: nowrap; }

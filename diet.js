@@ -39,6 +39,8 @@
   let saveTimer = null;
   let saving = false;
   let searchOpen = false;
+  // 시중 상품 검색 (워커 → 식약처 API)
+  let apiTimer = null, apiQuery = '', apiItems = [], apiState = 'idle';
 
   function loadDiet() {
     let d = null;
@@ -135,7 +137,7 @@
   function customToFood(f, by) {
     const units = { [f.unit || '인분']: f.kcal };
     return {
-      name: f.name, units, cat: 'custom', grams: f.grams || 0, own: !by, by,
+      name: f.name, units, cat: 'custom', grams: f.grams || 0, own: !by, by, maker: f.maker, src: f.src,
       names: [norm(f.name)], g100: f.grams ? f.kcal / f.grams * 100 : 0,
     };
   }
@@ -430,7 +432,8 @@
     if (!searchOpen && !q) { dd.innerHTML = ''; return; }
     const row = f => {
       const fav = me.favs.includes(f.name);
-      const tag = f.own ? '<span class="dt-tag">내 음식</span>' : f.by ? `<span class="dt-tag">${esc(f.by)}</span>` : '';
+      const tag = f.src === 'mfds' ? `<span class="dt-tag shop">${esc(f.maker || '시중 상품')}</span>`
+        : f.own ? '<span class="dt-tag">내 음식</span>' : f.by ? `<span class="dt-tag">${esc(f.by)}</span>` : '';
       return `<div class="dt-dd-row" data-act="pick" data-name="${esc(f.name)}" role="button">
         <div class="dt-dd-main"><div class="dt-dd-name">${esc(f.name)}${tag}</div><div class="dt-dd-sub">${servingText(f)}</div></div>
         <button class="dt-star${fav ? ' on' : ''}" data-act="fav" data-name="${esc(f.name)}" aria-label="즐겨찾기">${fav ? '★' : '☆'}</button>
@@ -446,11 +449,68 @@
       html += `<button class="dt-dd-add" data-act="newfood">＋ 음식 직접 추가</button>`;
     } else {
       const res = searchFoods(q);
-      html += res.length ? res.map(row).join('') : `<div class="dt-dd-empty">'${esc(q)}' 검색 결과가 없어요</div>`;
+      html += res.length ? res.map(row).join('') : '';
+      html += productSection(q, res.length);
       html += `<button class="dt-dd-add" data-act="newfood">＋ '${esc(q)}' 직접 추가</button>`;
     }
     dd.innerHTML = html;
   }
+  // ── 시중 상품 (식약처 식품영양성분 DB, 워커 경유) ──────────
+  function productKcal(it) {
+    const per100 = it.kcal * 100 / (it.base || 100);
+    return it.weight ? { unit: '개', kcal: Math.round(per100 * it.weight / 100), grams: it.weight }
+                     : { unit: '인분', kcal: Math.round(it.kcal), grams: it.base || 100 };
+  }
+  function productSection(q, localCount) {
+    if (norm(q).length < 2 || typeof PUSH_SERVER_URL === 'undefined') {
+      return localCount ? '' : `<div class="dt-dd-empty">'${esc(q)}' 검색 결과가 없어요</div>`;
+    }
+    if (q !== apiQuery) {
+      clearTimeout(apiTimer);
+      apiState = 'loading';
+      apiTimer = setTimeout(() => fetchProducts(q), 450);
+    }
+    if (apiState === 'off') return localCount ? '' : `<div class="dt-dd-empty">'${esc(q)}' 검색 결과가 없어요</div>`;
+    let body;
+    if (apiState === 'loading') body = '<div class="dt-dd-empty">식약처 DB에서 찾는 중…</div>';
+    else if (apiState === 'error') body = '<div class="dt-dd-empty">상품 검색에 실패했어요. 잠시 후 다시 시도해 주세요</div>';
+    else if (!apiItems.length) body = `<div class="dt-dd-empty">시중 상품 중 '${esc(q)}' 결과가 없어요</div>`;
+    else body = apiItems.map((it, i) => {
+      const k = productKcal(it);
+      return `<div class="dt-dd-row" data-act="pickapi" data-i="${i}" role="button">
+        <div class="dt-dd-main"><div class="dt-dd-name">${esc(it.name)}${it.maker ? `<span class="dt-tag shop">${esc(it.maker)}</span>` : ''}</div>
+        <div class="dt-dd-sub">1${k.unit}(${fmtK(k.grams)}g) ${fmtK(k.kcal)}kcal</div></div>
+      </div>`;
+    }).join('');
+    return `<div class="dt-dd-label">🏷 시중 상품 · 식약처</div>${body}`;
+  }
+  async function fetchProducts(q) {
+    apiQuery = q;
+    try {
+      const r = await fetch(`${PUSH_SERVER_URL}/food/search?q=${encodeURIComponent(q)}`);
+      if (r.status === 404 || r.status === 503) { apiState = 'off'; apiItems = []; }
+      else if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      else { apiItems = ((await r.json()).items || []).filter(it => it && it.name && it.kcal != null); apiState = 'ok'; }
+    } catch (e) {
+      console.warn('product search failed:', e);
+      apiState = 'error';
+    }
+    const input = root && root.querySelector('#dtSearch');
+    if (input && input.value.trim() === q) renderDropdown();
+  }
+  function pickProduct(i) {
+    const it = apiItems[i];
+    if (!it) return;
+    const k = productKcal(it);
+    const per = v => v == null ? null : Math.round(v * 100 / (it.base || 100) * 10) / 10;
+    const rec = { name: it.name, unit: k.unit, kcal: k.kcal, grams: k.grams, maker: it.maker || '', src: 'mfds',
+      p100: per(it.p), f100: per(it.f), c100: per(it.c) };
+    me.myFoods[norm(it.name)] = rec;   // 한 번 고르면 내 음식으로 저장 → 즐겨찾기·최근·상대 검색에도 나옴
+    saveDietLocal();
+    scheduleSave();
+    amountSheet({ food: customToFood(rec) });
+  }
+
   function recentFoods() {
     const seen = new Set(), out = [];
     const dates = Object.keys(me.meals).sort().reverse();
@@ -900,6 +960,7 @@
         break;
       case 'clearsearch': closeSearch(); break;
       case 'pick': { const f = findFood(el.dataset.name); if (f) amountSheet({ food: f }); break; }
+      case 'pickapi': pickProduct(+el.dataset.i); break;
       case 'fav': toggleFav(el.dataset.name); renderDropdown(); break;
       case 'newfood': newFoodSheet(root.querySelector('#dtSearch').value.trim()); break;
       case 'editentry': { const e = (me.meals[curDate] || []).find(x => x.id === el.dataset.id); if (e) amountSheet({ entry: e }); break; }
