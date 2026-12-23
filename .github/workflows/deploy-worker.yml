@@ -1,0 +1,30 @@
+# 워커(period-tracker-push) 자동 배포
+# main에 worker/ 변경이 올라오면 Cloudflare에 배포. Actions 탭에서 수동 실행도 가능.
+# 필요한 GitHub 저장소 비밀값 (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN   — Cloudflare API 토큰 ('Edit Cloudflare Workers' 템플릿)
+#   CLOUDFLARE_ACCOUNT_ID  — Cloudflare 계정 ID
+#   FOOD_API_KEY           — 공공데이터포털 일반 인증키 (식약처 식품영양성분 검색용)
+name: Deploy worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          secrets: |
+            FOOD_API_KEY
+        env:
+          FOOD_API_KEY: ${{ secrets.FOOD_API_KEY }}
