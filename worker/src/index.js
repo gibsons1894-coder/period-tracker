@@ -85,6 +85,60 @@ async function searchNutriDb(key, q) {
   })) };
 }
 
+// ── 음식 사진 인식 (Google Gemini 무료 등급) ───────────────
+// 무료 한도는 모델별이라, 한도 초과(429)·모델 없음(404)이면 다음 모델로 넘어감
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'];
+const PHOTO_PROMPT = `이 사진에 있는 음식을 모두 찾아 한국어로 알려줘.
+- 한 접시에 여러 음식이 있으면(식판, 한상차림 등) 음식마다 따로 나눠.
+- name: 한국에서 흔히 부르는 음식 이름 (예: 제육볶음, 쌀밥, 김치, 된장찌개). 포장 상품이면 상품명.
+- 그릇·수저·손 크기를 기준으로 실제 먹는 양을 추정해: grams(그램), 그리고 자연스러운 단위 amount+unit (예: 1 공기, 0.5 인분, 2 조각, 1 그릇).
+- kcal, c(탄수화물 g), p(단백질 g), f(지방 g)는 추정한 양 전체 기준.
+- 음식이 아니면 빈 배열.`;
+const PHOTO_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' }, amount: { type: 'NUMBER' }, unit: { type: 'STRING' },
+          grams: { type: 'NUMBER' }, kcal: { type: 'NUMBER' },
+          c: { type: 'NUMBER' }, p: { type: 'NUMBER' }, f: { type: 'NUMBER' },
+        },
+        required: ['name', 'grams', 'kcal'],
+      },
+    },
+  },
+  required: ['items'],
+};
+async function recognizeFood(key, image, mime, model) {
+  const models = model ? [model] : GEMINI_MODELS;
+  let lastErr = 'no model', quota = false;
+  for (const m of models) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ inline_data: { mime_type: mime, data: image } }, { text: PHOTO_PROMPT }] }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: PHOTO_SCHEMA, temperature: 0.2 },
+      }),
+    });
+    if (r.status === 404 || r.status === 429) { lastErr = `${m}: ${r.status}`; if (r.status === 429) quota = true; continue; }
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((j && j.error && j.error.message) || `gemini ${r.status}`);
+    const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}';
+    let out;
+    try { out = JSON.parse(text); } catch { out = { items: [] }; }
+    const n = v => (typeof v === 'number' && isFinite(v) && v >= 0 ? Math.round(v * 10) / 10 : null);
+    return (out.items || []).filter(it => it && it.name).slice(0, 12).map(it => ({
+      name: String(it.name).trim().slice(0, 40), amount: n(it.amount), unit: String(it.unit || '').trim().slice(0, 6),
+      grams: n(it.grams), kcal: n(it.kcal), c: n(it.c), p: n(it.p), f: n(it.f),
+    }));
+  }
+  throw new Error(quota ? `오늘 무료 사용량을 다 썼어요 (${lastErr})` : `사용할 수 있는 모델이 없어요 (${lastErr})`);
+}
+
 export default {
   // ── HTTP routes ───────────────────────────────────────
   async fetch(request, env) {
@@ -187,6 +241,23 @@ export default {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=86400' },
       }));
       return resp;
+    }
+
+    // POST /food/photo  { image: base64(JPEG), mime? }
+    //   → { items: [{ name, amount, unit, grams, kcal, c, p, f }] }  (양·영양은 사진 1장 기준 추정)
+    if (request.method === 'POST' && pathname === '/food/photo') {
+      if (!env.GEMINI_API_KEY) return res({ error: 'GEMINI_API_KEY not set' }, 503);
+      let body;
+      try { body = await request.json(); } catch { return res({ error: 'bad json' }, 400); }
+      const image = String(body.image || '').replace(/^data:[^,]+,/, '');
+      if (image.length < 100) return res({ error: 'no image' }, 400);
+      if (image.length > 3_000_000) return res({ error: 'image too large' }, 413);
+      try {
+        const items = await recognizeFood(String(env.GEMINI_API_KEY).trim(), image, body.mime || 'image/jpeg', env.GEMINI_MODEL);
+        return res({ items });
+      } catch (e) {
+        return res({ error: String(e.message || e) }, 502);
+      }
     }
 
     return res({ error: 'not found' }, 404);
