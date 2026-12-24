@@ -51,6 +51,8 @@
     d.myFoods = d.myFoods || {};
     d.favs = d.favs || [];
     d.lastUse = d.lastUse || {};
+    d.gifts = d.gifts || [];        // 함께 기록: 내가 상대에게 보낸 기록 [{id, to, date, entry}]
+    d.imported = d.imported || [];  // 상대가 보낸 기록 중 이미 받은 id (지워도 다시 안 들어오게)
     // 이전 버전의 '칼로리만 기억한 음식' → 내 음식으로
     if (d.custom) {
       for (const [k, kcal] of Object.entries(d.custom)) {
@@ -121,6 +123,25 @@
 
   // ── 음식 데이터 ───────────────────────────────────────
   // 통일된 형태: { name, names[], units: {단위: kcal}, g100, cat, grams, own, by }
+  // 분류별 기본 탄단지 비율(칼로리 %) — DIET_MACROS에 없는 음식용
+  const CAT_MACROS = {
+    rice: [80, 10, 10], noodle: [65, 12, 23], soup: [25, 35, 40], side: [30, 25, 45], meat: [5, 45, 50],
+    snack: [45, 15, 40], bread: [55, 8, 37], fruit: [92, 4, 4], dairy: [40, 25, 35], drink: [90, 5, 5],
+  };
+  // 비율(%) → 칼로리 비중(0~1)
+  const fracOf = arr => arr ? { c: arr[0] / 100, p: arr[1] / 100, f: arr[2] / 100 } : null;
+  // 100g당 탄단지 g + 칼로리 → 칼로리 비중
+  function fracFromGrams(kcal, c, p, f) {
+    if (!(kcal > 0) || [c, p, f].every(v => v == null)) return null;
+    return { c: (c || 0) * 4 / kcal, p: (p || 0) * 4 / kcal, f: (f || 0) * 9 / kcal };
+  }
+  // 칼로리와 음식의 탄단지 비중으로 g 계산
+  function macrosFromKcal(kcal, frac) {
+    if (kcal == null || !frac) return null;
+    const r = v => Math.round(v * 10) / 10;
+    return { c: r(kcal * frac.c / 4), p: r(kcal * frac.p / 4), f: r(kcal * frac.f / 9) };
+  }
+
   let _builtin = null;
   function builtinFoods() {
     if (_builtin) return _builtin;
@@ -130,14 +151,23 @@
         name, units, cat, grams,
         names: [name, ...(aliases ? aliases.split('|') : [])].map(norm).filter(Boolean),
         g100: g100 || (grams ? units[def] / grams * 100 : 0),
+        frac: fracOf((window.DIET_MACROS || {})[name] || CAT_MACROS[cat]),
       };
     });
     return _builtin;
   }
   function customToFood(f, by) {
     const units = { [f.unit || '인분']: f.kcal };
+    // 시중 상품: 100g당 탄단지(p100…), 직접 추가: 1단위당 탄단지(c·p·f)
+    let frac = null;
+    if (f.p100 != null || f.c100 != null || f.f100 != null) {
+      const k100 = f.grams ? f.kcal / f.grams * 100 : null;
+      frac = fracFromGrams(k100, f.c100, f.p100, f.f100);
+    } else if (f.c != null || f.p != null || f.f != null) {
+      frac = fracFromGrams(f.kcal, f.c, f.p, f.f);
+    }
     return {
-      name: f.name, units, cat: 'custom', grams: f.grams || 0, own: !by, by, maker: f.maker, src: f.src,
+      name: f.name, units, cat: 'custom', grams: f.grams || 0, own: !by, by, maker: f.maker, src: f.src, frac,
       names: [norm(f.name)], g100: f.grams ? f.kcal / f.grams * 100 : 0,
     };
   }
@@ -253,8 +283,9 @@
     const meals = {};
     for (const [d, list] of Object.entries(me.meals)) if (d >= cutoff && list.length) meals[d] = list;
     const p = profile();
+    me.gifts = me.gifts.filter(g => g.date >= cutoff);
     return { playerId: p.playerId, nickname: p.nickname || '', goal: me.goal, macros: macrosFor(me.goal, me.body),
-      meals, myFoods: me.myFoods, updatedAt: me.updatedAt };
+      meals, myFoods: me.myFoods, favs: me.favs, gifts: me.gifts, imported: me.imported.slice(-500), updatedAt: me.updatedAt };
   }
   function writeMine() {
     if (typeof data !== 'object' || !data) return;
@@ -293,18 +324,68 @@
   async function refreshOthers() {
     if (!syncOn()) return;
     try { await syncLoad(true); } catch (e) { /* 오프라인 */ }
+    importGifts();
+  }
+  // 상대가 '함께 기록'으로 보낸 기록을 내 기록으로 가져옴 (한 번만)
+  function importGifts() {
+    const myId = profile().playerId;
+    let n = 0;
+    for (const o of others()) {
+      for (const g of o.gifts || []) {
+        if (!g || g.to !== myId || !g.entry || me.imported.includes(g.id)) continue;
+        const list = me.meals[g.date] = me.meals[g.date] || [];
+        list.push(Object.assign({}, g.entry, { id: g.id, from: o.nickname || g.entry.from || '상대' }));
+        me.imported.push(g.id);
+        n++;
+      }
+    }
+    if (n) {
+      saveDietLocal();
+      scheduleSave();
+      toast(`함께 기록한 음식 ${n}개가 추가됐어요`);
+    }
+    return n;
+  }
+  // 상대 기록 + 내가 보냈지만 아직 상대 앱에 반영 안 된 함께 기록
+  function partnerMeals(o, date) {
+    const list = ((o.meals || {})[date] || []).slice();
+    const have = new Set(list.map(e => e.id));
+    const imported = new Set(o.imported || []);
+    for (const g of me.gifts) {
+      if (g.to === o.playerId && g.date === date && !have.has(g.id) && !imported.has(g.id)) {
+        list.push(Object.assign({}, g.entry, { id: g.id, pending: true }));
+      }
+    }
+    return list;
   }
   function changed() { saveDietLocal(); renderLists(); scheduleSave(); }
 
   // ── 날짜별 합계 (달력 날짜 창에서 사용) ──────────────────
   function totalOf(list) { return (list || []).reduce((s, e) => s + (e.kcal || 0), 0); }
+  function entryMacros(e) {
+    if (e.c != null || e.p != null || e.f != null) return { c: e.c || 0, p: e.p || 0, f: e.f || 0 };
+    const food = e.food && findFood(e.food);
+    return food ? macrosFromKcal(e.kcal, food.frac) : null;
+  }
+  function macroTotal(list) {
+    const t = { c: 0, p: 0, f: 0 };
+    for (const e of list || []) { const m = entryMacros(e); if (m) { t.c += m.c; t.p += m.p; t.f += m.f; } }
+    return { c: Math.round(t.c), p: Math.round(t.p), f: Math.round(t.f) };
+  }
+  // 새 기록 만들기 (칼로리·탄단지 계산 포함)
+  function makeEntry(f, unit, amount, meal, extra) {
+    const kcal = kcalFor(f, unit, amount);
+    const m = macrosFromKcal(kcal, f.frac) || {};
+    return Object.assign({ id: uid(), food: f.name, unit, amount, kcal, c: m.c, p: m.p, f: m.f, meal, t: Date.now() }, extra || {});
+  }
   function daySummary(ds) {
+    importGifts();
     const p = profile();
     const rows = [];
     const mine = me.meals[ds] || [];
     rows.push({ name: p.nickname || '나', kcal: totalOf(mine), count: mine.length, me: true });
     for (const o of others()) {
-      const l = (o.meals || {})[ds] || [];
+      const l = partnerMeals(o, ds);
       rows.push({ name: o.nickname || '이름 없음', kcal: totalOf(l), count: l.length });
     }
     return rows;
@@ -373,6 +454,7 @@
     const needNick = !profile().nickname;
     if (needNick) nicknameDialog(true, () => { if (!me.goal && !me.goalSkipped) goalSheet(true); });
     else if (!me.goal && !me.goalSkipped) goalSheet(true);
+    if (importGifts()) renderLists();
     refreshOthers().then(renderLists);
     clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
@@ -411,6 +493,7 @@
             <span class="dt-search-icon">🔍</span>
             <input id="dtSearch" class="dt-input" placeholder="음식 검색 (예: 제육)" autocomplete="off" enterkeyhint="search">
             <button class="dt-search-x" data-act="clearsearch" aria-label="지우기">✕</button>
+            <button class="dt-cam" data-act="photo" aria-label="사진으로 기록">📷</button>
           </div>
           <div id="dtDropdown" class="dt-dropdown"></div>
         </div>
@@ -444,8 +527,18 @@
       const favs = me.favs.map(findFood).filter(Boolean);
       html += `<div class="dt-dd-label">⭐ 즐겨찾기</div>`;
       html += favs.length ? favs.map(row).join('') : '<div class="dt-dd-empty">검색 결과에서 ☆를 누르면 여기에 나와요</div>';
-      const recent = recentFoods().filter(f => !me.favs.includes(f.name)).slice(0, 6);
+      // 상대 즐겨찾기 (내 즐겨찾기에 없는 것만)
+      for (const o of others()) {
+        const theirs = (o.favs || []).filter(n => !me.favs.includes(n)).map(findFood).filter(Boolean);
+        if (theirs.length) html += `<div class="dt-dd-label">👥 ${esc(o.nickname || '상대')}의 즐겨찾기</div>` + theirs.slice(0, 10).map(row).join('');
+      }
+      const shown = new Set([...me.favs, ...others().flatMap(o => o.favs || [])]);
+      const recent = recentFoods().filter(f => !shown.has(f.name)).slice(0, 6);
       if (recent.length) html += `<div class="dt-dd-label">최근 먹은 음식</div>` + recent.map(row).join('');
+      recent.forEach(f => shown.add(f.name));
+      // 직접 추가한 음식 (나·상대 모두, 시중 상품 포함)
+      const customs = allFoods().filter(f => (f.own || f.by) && !shown.has(f.name)).slice(0, 12);
+      if (customs.length) html += `<div class="dt-dd-label">✍️ 직접 추가한 음식 (함께 사용)</div>` + customs.map(row).join('');
       html += `<button class="dt-dd-add" data-act="newfood">＋ 음식 직접 추가</button>`;
     } else {
       const res = searchFoods(q);
@@ -548,11 +641,23 @@
     let unknown = 0;
     for (const it of items) {
       if (it.kcal == null) unknown++;
-      list.push({ id: uid(), food: it.food ? it.food.name : it.name, unit: it.unit, amount: it.amount, kcal: it.kcal, meal: curMeal, t: Date.now() });
+      if (it.food) list.push(makeEntry(it.food, it.unit, it.amount, curMeal));
+      else list.push({ id: uid(), food: it.name, unit: it.unit, amount: it.amount, kcal: it.kcal, meal: curMeal, t: Date.now() });
     }
     closeSearch();
     changed();
     toast(unknown ? `칼로리를 모르는 음식 ${unknown}개 — 눌러서 고쳐 주세요` : `${items.length}개 추가했어요`);
+  }
+
+  function macroBars(eaten, target) {
+    const row = (label, key, color) => {
+      const v = eaten[key], t = target && target[key];
+      const pct = t ? Math.min(100, Math.round(100 * v / t)) : 0;
+      return `<div class="dt-mrow"><span class="dt-mlabel">${label}</span>
+        ${t ? `<span class="dt-mbar"><span style="width:${pct}%;background:${color}"></span></span>` : ''}
+        <span class="dt-mval${t && v > t ? ' over' : ''}">${v}${t ? `/${t}` : ''}g</span></div>`;
+    };
+    return `<div class="dt-mbars">${row('탄', 'c', '#FFB74D')}${row('단', 'p', '#E91E63')}${row('지', 'f', '#64B5F6')}</div>`;
   }
 
   function personCard(name, list, goal, isMe, macros) {
@@ -564,7 +669,7 @@
       <div class="dt-person-kcal${over ? ' over' : ''}">${fmtK(total)}<span> kcal</span></div>
       ${goal ? `<div class="dt-bar"><span style="width:${pct}%"></span></div><div class="dt-goal">목표 ${fmtK(goal)}${over ? ` · ${fmtK(total - goal)} 초과` : ` · ${fmtK(goal - total)} 남음`}</div>`
              : (isMe ? '<div class="dt-goal">목표 칼로리 계산 ›</div>' : '<div class="dt-goal">&nbsp;</div>')}
-      ${macros ? `<div class="dt-macros">${macroText(macros)}</div>` : ''}
+      ${macroBars(macroTotal(list), macros)}
     </button>`;
   }
 
@@ -572,6 +677,16 @@
     if (e.label && !e.food) return e.label;                       // 이전 버전 기록
     if (!e.unit) return e.food || e.label || '';
     return `${e.food} ${fmtAmt(e.amount)}${e.unit}`;
+  }
+
+  function itemSub(e) {
+    const m = entryMacros(e);
+    const parts = [];
+    if (m) parts.push(`탄 ${Math.round(m.c)} · 단 ${Math.round(m.p)} · 지 ${Math.round(m.f)}g`);
+    if (e.with && e.with.length) parts.push(`👥 ${e.with.map(esc).join('·')}와 함께`);
+    if (e.from) parts.push(`👥 ${esc(e.from)}님이 함께 기록`);
+    if (e.pending) parts.push('반영 대기');
+    return parts.length ? `<small class="dt-item-sub">${parts.join(' · ')}</small>` : '';
   }
 
   function mealGroups(list, editable) {
@@ -583,12 +698,12 @@
         <div class="dt-group-head"><span>${m}</span><span>${fmtK(totalOf(items))} kcal</span></div>
         ${items.map(e => editable
           ? `<div class="dt-item" data-act="editentry" data-id="${e.id}" role="button">
-              <span class="dt-item-name">${esc(entryLabel(e))}</span>
+              <span class="dt-item-name">${esc(entryLabel(e))}${itemSub(e)}</span>
               <span class="dt-kcal${e.kcal == null ? ' unknown' : ''}">${e.kcal == null ? '? kcal' : `${fmtK(e.kcal)} kcal`}</span>
               <button class="dt-del" data-act="del" data-id="${e.id}" aria-label="삭제">✕</button>
             </div>`
           : `<div class="dt-item">
-              <span class="dt-item-name">${esc(entryLabel(e))}</span>
+              <span class="dt-item-name">${esc(entryLabel(e))}${itemSub(e)}</span>
               <span class="dt-kcal ro">${e.kcal == null ? '?' : fmtK(e.kcal)} kcal</span>
             </div>`).join('')}
       </div>`;
@@ -601,11 +716,11 @@
     const mine = me.meals[curDate] || [];
     const os = others();
     root.querySelector('#dtSummary').innerHTML = `<div class="dt-people">${personCard(p.nickname || '나', mine, me.goal, true, macrosFor(me.goal, me.body))}${
-      os.map(o => personCard(o.nickname || '이름 없음', (o.meals || {})[curDate], o.goal, false, o.macros)).join('')}</div>`;
+      os.map(o => personCard(o.nickname || '이름 없음', partnerMeals(o, curDate), o.goal, false, o.macros)).join('')}</div>`;
     root.querySelector('#dtLists').innerHTML =
       `<div class="dt-section"><div class="dt-section-title">내 기록</div>${mealGroups(mine, true)}</div>` +
       os.map(o => `<div class="dt-section"><div class="dt-section-title">${esc(o.nickname || '이름 없음')}의 기록${
-        o.updatedAt ? ` <span>${relTime(o.updatedAt)} 업데이트</span>` : ''}</div>${mealGroups((o.meals || {})[curDate], false)}</div>`).join('');
+        o.updatedAt ? ` <span>${relTime(o.updatedAt)} 업데이트</span>` : ''}</div>${mealGroups(partnerMeals(o, curDate), false)}</div>`).join('');
   }
 
   function relTime(ts) {
@@ -643,6 +758,7 @@
     if (!opts.find(o => o.u === unit)) unit = opts[0].u;
     let amount = entry ? entry.amount : (last && last.unit === unit ? last.amount : defaultAmount(f, unit));
     let meal = entry ? (entry.meal || curMeal) : curMeal;
+    const withIds = [];
 
     sheet(`
       <div class="dt-sheet-head">
@@ -657,6 +773,11 @@
       </div>
       <div class="dt-quick"></div>
       <div class="dt-kcal-big"><b></b> kcal</div>
+      <div class="dt-kcal-macros"></div>
+      ${!entry && others().length ? `<div class="dt-with">
+        <span>함께 먹은 사람</span>
+        ${others().map(o => `<button class="dt-unit" data-s="with" data-pid="${esc(o.playerId)}">👥 ${esc(o.nickname || '상대')}</button>`).join('')}
+      </div>` : ''}
       <div class="dt-meal-tabs small">${MEALS.map(m => `<button class="dt-meal-tab" data-s="meal" data-meal="${m}">${m}</button>`).join('')}</div>
       <div class="sl-win-btns">
         ${entry ? '<button class="sl-btn ghost" data-s="delete">삭제</button>' : '<button class="sl-btn ghost" data-s="cancel">취소</button>'}
@@ -670,7 +791,12 @@
         el.querySelectorAll('[data-s=meal]').forEach(b => b.classList.toggle('on', b.dataset.meal === meal));
         if (!fromInput) input.value = fmtAmt(amount);
         el.querySelector('.dt-amount-unit').textContent = unit;
-        el.querySelector('.dt-kcal-big b').textContent = fmtK(kcalFor(f, unit, amount || 0));
+        const kNow = kcalFor(f, unit, amount || 0);
+        el.querySelector('.dt-kcal-big b').textContent = fmtK(kNow);
+        const mNow = macrosFromKcal(kNow, f.frac);
+        el.querySelector('.dt-kcal-macros').textContent = mNow
+          ? `탄수화물 ${Math.round(mNow.c)}g · 단백질 ${Math.round(mNow.p)}g · 지방 ${Math.round(mNow.f)}g` : '탄단지 정보 없음';
+        el.querySelectorAll('[data-s=with]').forEach(b => b.classList.toggle('on', withIds.includes(b.dataset.pid)));
         const quick = (unit === 'g' || unit === 'ml')
           ? [50, 100, 150, 200, 300].map(v => [v, `${v}`])
           : [[0.5, '½'], [1, '1'], [1.5, '1½'], [2, '2'], [3, '3']];
@@ -695,6 +821,11 @@
         else if (s === 'plus') { amount = +(amount + stepOf(unit)).toFixed(2); update(); }
         else if (s === 'q') { amount = parseFloat(b.dataset.v); update(); }
         else if (s === 'meal') { meal = b.dataset.meal; update(); }
+        else if (s === 'with') {
+          const i = withIds.indexOf(b.dataset.pid);
+          if (i >= 0) withIds.splice(i, 1); else withIds.push(b.dataset.pid);
+          update();
+        }
         else if (s === 'fav') {
           toggleFav(f.name);
           const on = me.favs.includes(f.name);
@@ -708,11 +839,20 @@
           changed(); renderDropdown(); closeIt(); toast('내 음식에서 삭제했어요');
         } else if (s === 'ok') {
           if (!(amount > 0)) { toast('양을 입력해 주세요'); return; }
-          const kcal = kcalFor(f, unit, amount);
-          if (entry) Object.assign(entry, { food: f.name, unit, amount, kcal, meal, label: undefined });
-          else {
+          if (entry) {
+            const fresh = makeEntry(f, unit, amount, meal);
+            delete fresh.id; delete fresh.t;
+            Object.assign(entry, fresh, { label: undefined });
+          } else {
             const list = me.meals[curDate] = me.meals[curDate] || [];
-            list.push({ id: uid(), food: f.name, unit, amount, kcal, meal, t: Date.now() });
+            const names = withIds.map(id => (others().find(o => o.playerId === id) || {}).nickname || '상대');
+            list.push(makeEntry(f, unit, amount, meal, names.length ? { with: names } : null));
+            // 함께 기록: 상대에게 같은 기록을 보냄 → 상대 앱이 받아서 자기 기록으로 넣음
+            const myName = profile().nickname || '상대';
+            for (const pid of withIds) {
+              me.gifts.push({ id: uid(), to: pid, date: curDate, entry: makeEntry(f, unit, amount, meal, { from: myName }) });
+            }
+            if (withIds.length) toast(`${names.join('·')}님 기록에도 함께 넣었어요`);
           }
           me.lastUse[f.name] = { unit, amount };
           if (!entry) closeSearch();
@@ -768,6 +908,10 @@
       <div class="dt-field"><span>기준 단위</span><div class="dt-units">${UNITS.map(u => `<button class="dt-unit${u === unit ? ' on' : ''}" data-s="unit" data-u="${u}">${u}</button>`).join('')}</div></div>
       <label class="dt-field"><span>1<b class="dt-unit-name">${unit}</b> 칼로리 (kcal)</span><input class="sl-input" data-f="kcal" inputmode="numeric" placeholder="예: 350"></label>
       <label class="dt-field"><span>1<b class="dt-unit-name">${unit}</b> 중량 (g, 선택)</span><input class="sl-input" data-f="grams" inputmode="numeric" placeholder="입력하면 g로도 기록 가능"></label>
+      <div class="dt-field"><span>1<b class="dt-unit-name">${unit}</b> 탄단지 (g, 선택)</span><div class="dt-grid3">
+        <input class="sl-input" data-f="c" inputmode="decimal" placeholder="탄수화물">
+        <input class="sl-input" data-f="p" inputmode="decimal" placeholder="단백질">
+        <input class="sl-input" data-f="f" inputmode="decimal" placeholder="지방"></div></div>
       <div class="sl-win-btns">
         <button class="sl-btn ghost" data-s="cancel">취소</button>
         <button class="sl-btn" data-s="ok">등록</button>
@@ -790,6 +934,7 @@
           if (!nm) { toast('이름을 입력해 주세요'); return; }
           if (!isFinite(kcal) || kcal < 0) { toast('칼로리를 입력해 주세요'); return; }
           const rec = { name: nm, unit, kcal: Math.round(kcal), grams: isFinite(grams) && grams > 0 ? grams : 0 };
+          for (const k of ['c', 'p', 'f']) { const v = parseFloat(val(k)); if (isFinite(v) && v >= 0) rec[k] = v; }
           me.myFoods[norm(nm)] = rec;
           saveDietLocal();
           scheduleSave();
@@ -932,6 +1077,176 @@
     }, { modal: first });
   }
 
+  // ── 사진으로 기록 (워커 → Gemini가 음식·양 추정) ──────────────
+  // 사진을 긴 변 1024px JPEG로 줄여서 base64로
+  function shrinkImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('사진을 열 수 없어요')); };
+      img.src = url;
+    });
+  }
+  function pickPhoto() {
+    if (typeof PUSH_SERVER_URL === 'undefined' || !PUSH_SERVER_URL) { toast('서버 주소가 없어요'); return; }
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*';
+    inp.style.display = 'none';
+    inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; inp.remove(); if (f) analyzePhoto(f); });
+    root.appendChild(inp);
+    inp.click();
+  }
+  async function analyzePhoto(file) {
+    let dataUrl;
+    try { dataUrl = await shrinkImage(file); } catch (e) { toast(e.message); return; }
+    let cancelled = false;
+    const closeWait = sheet(`
+      <img class="dt-photo-prev" src="${dataUrl}" alt="">
+      <div class="dt-photo-wait"><span class="dt-spin"></span> 음식과 양을 알아보는 중…</div>
+      <div class="sl-win-btns"><button class="sl-btn ghost" data-s="cancel">취소</button></div>`,
+      (el, closeIt) => el.querySelector('[data-s=cancel]').onclick = () => { cancelled = true; closeIt(); },
+      { modal: true, onClose: () => { cancelled = true; } });
+    let items;
+    try {
+      const r = await fetch(`${PUSH_SERVER_URL}/food/photo`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl, mime: 'image/jpeg' }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `서버 오류 (${r.status})`);
+      items = j.items || [];
+    } catch (e) {
+      if (!cancelled) { closeWait(); toast(`사진 인식 실패: ${e.message}`); }
+      return;
+    }
+    if (cancelled) return;
+    closeWait();
+    if (!items.length) { toast('사진에서 음식을 찾지 못했어요'); return; }
+    photoResultSheet(items, dataUrl);
+  }
+  // 인식 결과 → 음식표에 정확히 같은 이름(별칭 포함)이 있으면 음식표 값, 없으면 AI 추정값
+  function matchFood(name) {
+    const k = norm(name);
+    return allFoods().find(f => f.names.includes(k) && f.g100) || null;
+  }
+  function photoRow(it) {
+    const f = matchFood(it.name);
+    const grams = it.grams > 0 ? it.grams : (f && f.grams) || 100;
+    let per; // 1g당 { kcal, c, p, f }
+    if (f) {
+      const kg = f.g100 / 100, fr = f.frac;
+      per = { kcal: kg, c: fr ? kg * fr.c / 4 : null, p: fr ? kg * fr.p / 4 : null, f: fr ? kg * fr.f / 9 : null };
+    } else {
+      const d = v => (v != null && grams > 0 ? v / grams : null);
+      per = { kcal: d(it.kcal) || 0, c: d(it.c), p: d(it.p), f: d(it.f) };
+      if (per.c == null && per.p == null && per.f == null) {
+        const fr = fracOf(CAT_MACROS.side); Object.assign(per, { c: per.kcal * fr.c / 4, p: per.kcal * fr.p / 4, f: per.kcal * fr.f / 9 });
+      }
+    }
+    return { on: true, name: f ? f.name : it.name, aiName: it.name, food: f, grams: Math.round(grams), per,
+      hint: it.amount && it.unit ? `${fmtAmt(it.amount)}${it.unit}` : '' };
+  }
+  function rowVals(r) {
+    const g = r.grams || 0, r1 = v => (v == null ? undefined : Math.round(v * g * 10) / 10);
+    return { kcal: Math.round(r.per.kcal * g), c: r1(r.per.c), p: r1(r.per.p), f: r1(r.per.f) };
+  }
+  function photoEntry(r, meal, extra) {
+    const v = rowVals(r);
+    const unit = r.food && r.food.cat === 'drink' ? 'ml' : 'g';
+    return Object.assign({ id: uid(), food: r.name, unit, amount: r.grams, kcal: v.kcal, c: v.c, p: v.p, f: v.f,
+      meal, t: Date.now(), photo: true }, extra || {});
+  }
+  function photoResultSheet(items, dataUrl) {
+    const rows = items.map(photoRow);
+    let meal = curMeal;
+    const withIds = [];
+    sheet(`
+      <div class="dt-photo-head">
+        <img class="dt-photo-thumb" src="${dataUrl}" alt="">
+        <div><div class="dt-sheet-title">사진에서 찾은 음식</div>
+        <div class="dt-sheet-sub">양은 추정치예요. 그램을 고치거나 빼고 추가하세요.</div></div>
+      </div>
+      <div class="dt-photo-list"></div>
+      <div class="dt-photo-total"></div>
+      ${others().length ? `<div class="dt-with"><span>함께 먹은 사람</span>
+        ${others().map(o => `<button class="dt-unit" data-s="with" data-pid="${esc(o.playerId)}">👥 ${esc(o.nickname || '상대')}</button>`).join('')}
+      </div>` : ''}
+      <div class="dt-meal-tabs small">${MEALS.map(m => `<button class="dt-meal-tab" data-s="meal" data-meal="${m}">${m}</button>`).join('')}</div>
+      <div class="sl-win-btns">
+        <button class="sl-btn ghost" data-s="cancel">취소</button>
+        <button class="sl-btn" data-s="ok">추가</button>
+      </div>`, (el, closeIt) => {
+      const list = el.querySelector('.dt-photo-list');
+      const drawTotal = () => {
+        const on = rows.filter(r => r.on);
+        const t = on.reduce((a, r) => { const v = rowVals(r); a.k += v.kcal; a.c += v.c || 0; a.p += v.p || 0; a.f += v.f || 0; return a; }, { k: 0, c: 0, p: 0, f: 0 });
+        el.querySelector('.dt-photo-total').innerHTML = `<b>${fmtK(t.k)} kcal</b> · 탄 ${Math.round(t.c)}g · 단 ${Math.round(t.p)}g · 지 ${Math.round(t.f)}g`;
+        el.querySelector('[data-s=ok]').textContent = on.length ? `${on.length}개 추가` : '추가';
+        rows.forEach((r, i) => {
+          const v = rowVals(r), row = list.children[i];
+          row.classList.toggle('off', !r.on);
+          row.querySelector('.dt-pr-kcal').textContent = `${fmtK(v.kcal)}kcal`;
+        });
+      };
+      list.innerHTML = rows.map((r, i) => `
+        <div class="dt-pr" data-i="${i}">
+          <button class="dt-pr-check" data-s="toggle" data-i="${i}" aria-label="선택">✓</button>
+          <div class="dt-pr-main">
+            <input class="dt-pr-name" data-i="${i}" value="${esc(r.name)}">
+            <small>${r.food ? '음식표 기준' : 'AI 추정'}${r.hint ? ` · 약 ${esc(r.hint)}` : ''}</small>
+          </div>
+          <div class="dt-pr-g"><input class="dt-pr-grams" data-i="${i}" inputmode="numeric" value="${r.grams}"><span>${r.food && r.food.cat === 'drink' ? 'ml' : 'g'}</span></div>
+          <div class="dt-pr-kcal"></div>
+        </div>`).join('');
+      const update = () => {
+        el.querySelectorAll('[data-s=meal]').forEach(b => b.classList.toggle('on', b.dataset.meal === meal));
+        el.querySelectorAll('[data-s=with]').forEach(b => b.classList.toggle('on', withIds.includes(b.dataset.pid)));
+        drawTotal();
+      };
+      update();
+      list.addEventListener('input', ev => {
+        const i = +ev.target.dataset.i, r = rows[i];
+        if (ev.target.classList.contains('dt-pr-grams')) {
+          const v = parseFloat(ev.target.value); r.grams = isFinite(v) && v >= 0 ? v : 0; drawTotal();
+        } else if (ev.target.classList.contains('dt-pr-name')) r.name = ev.target.value.trim() || r.aiName;
+      });
+      el.addEventListener('click', ev => {
+        const b = ev.target.closest('[data-s]');
+        if (!b) return;
+        const s = b.dataset.s;
+        if (s === 'toggle') { const r = rows[+b.dataset.i]; r.on = !r.on; drawTotal(); }
+        else if (s === 'meal') { meal = b.dataset.meal; update(); }
+        else if (s === 'with') {
+          const i = withIds.indexOf(b.dataset.pid);
+          if (i >= 0) withIds.splice(i, 1); else withIds.push(b.dataset.pid);
+          update();
+        } else if (s === 'cancel') closeIt();
+        else if (s === 'ok') {
+          const chosen = rows.filter(r => r.on && r.grams > 0);
+          if (!chosen.length) { toast('추가할 음식을 골라 주세요'); return; }
+          const day = me.meals[curDate] = me.meals[curDate] || [];
+          const names = withIds.map(id => (others().find(o => o.playerId === id) || {}).nickname || '상대');
+          const myName = profile().nickname || '상대';
+          for (const r of chosen) {
+            day.push(photoEntry(r, meal, names.length ? { with: names } : null));
+            for (const pid of withIds) me.gifts.push({ id: uid(), to: pid, date: curDate, entry: photoEntry(r, meal, { from: myName }) });
+          }
+          changed();
+          closeIt();
+          toast(`${chosen.length}개 추가했어요${names.length ? ` · ${names.join('·')}님 기록에도 넣었어요` : ''}`);
+        }
+      });
+    });
+  }
+
   function delEntry(id) {
     const list = me.meals[curDate] || [];
     const i = list.findIndex(e => e.id === id);
@@ -967,6 +1282,7 @@
       case 'del': delEntry(el.dataset.id); break;
       case 'goal': goalSheet(false); break;
       case 'nick': nicknameDialog(false); break;
+      case 'photo': pickPhoto(); break;
     }
   }
 

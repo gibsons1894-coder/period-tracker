@@ -4,6 +4,7 @@
 #   CLOUDFLARE_API_TOKEN   — Cloudflare API 토큰 ('Edit Cloudflare Workers' 템플릿)
 #   CLOUDFLARE_ACCOUNT_ID  — Cloudflare 계정 ID
 #   FOOD_API_KEY           — 공공데이터포털 일반 인증키 (식약처 식품영양성분 검색용)
+#   GEMINI_API_KEY         — Google AI Studio API 키 (음식 사진 인식, 무료 등급)
 name: Deploy worker
 
 on:
@@ -26,5 +27,7 @@ jobs:
           workingDirectory: worker
           secrets: |
             FOOD_API_KEY
+            GEMINI_API_KEY
         env:
           FOOD_API_KEY: ${{ secrets.FOOD_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

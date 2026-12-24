@@ -2393,9 +2393,9 @@ html, body {
 /* 식단: 검색·드롭다운 */
 .dt-search-row { position: relative; display: flex; align-items: center; }
 .dt-search-icon { position: absolute; left: 12px; font-size: 15px; opacity: 0.55; pointer-events: none; }
-.dt-search-row .dt-input { padding-left: 38px; padding-right: 38px; }
+.dt-search-row .dt-input { padding-left: 38px; padding-right: 38px; flex: 1; min-width: 0; }
 .dt-search-x {
-  position: absolute; right: 6px; width: 30px; height: 30px; border: none; border-radius: 50%;
+  position: absolute; right: 58px; width: 30px; height: 30px; border: none; border-radius: 50%;
   background: #E5E5EA; color: #6E6E73; font-size: 13px; cursor: pointer; display: none;
 }
 .dt-search-x.show { display: block; }
@@ -2500,3 +2500,44 @@ html, body {
 .dt-macro-goal b { font-size: 17px; font-weight: 800; }
 .dt-tag.shop { color: #1565C0; background: #E3F2FD; }
 .dt-tag { display: inline-block; white-space: nowrap; }
+
+/* 식단: 탄단지 진행 / 함께 기록 */
+.dt-mbars { margin-top: 8px; display: grid; gap: 3px; }
+.dt-mrow { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #6E6E73; }
+.dt-mlabel { width: 14px; font-weight: 700; }
+.dt-mbar { flex: 1; height: 5px; background: #F2F2F7; border-radius: 3px; overflow: hidden; }
+.dt-mbar span { display: block; height: 100%; border-radius: 3px; }
+.dt-mval { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dt-mval.over { color: #E53935; font-weight: 700; }
+.dt-item-sub { display: block; font-size: 11px; color: #8E8E93; margin-top: 2px; }
+.dt-kcal-macros { text-align: center; font-size: 13px; color: #6E6E73; margin: -6px 0 12px; }
+.dt-with { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.dt-with > span { font-size: 13px; font-weight: 700; color: #6E6E73; margin-right: 2px; }
+
+/* 식단: 사진으로 기록 */
+.dt-cam {
+  flex: none; margin-left: 8px; width: 46px; height: 44px; border: none; border-radius: 12px;
+  background: var(--color-primary); color: #fff; font-size: 20px; cursor: pointer;
+}
+.dt-photo-prev { width: 100%; max-height: 40vh; object-fit: cover; border-radius: 12px; }
+.dt-photo-wait { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px 0 4px; font-size: 14px; color: #48484A; }
+.dt-spin { width: 16px; height: 16px; border: 2px solid #E5E5EA; border-top-color: var(--color-primary); border-radius: 50%; animation: dt-spin 0.8s linear infinite; }
+@keyframes dt-spin { to { transform: rotate(360deg); } }
+.dt-photo-head { display: flex; gap: 12px; align-items: center; }
+.dt-photo-thumb { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; flex: none; }
+.dt-photo-list { margin-top: 12px; max-height: 42vh; overflow-y: auto; }
+.dt-pr { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #F2F2F7; }
+.dt-pr.off { opacity: 0.4; }
+.dt-pr-check {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; border: none; cursor: pointer;
+  background: var(--color-primary); color: #fff; font-size: 13px; font-weight: 800;
+}
+.dt-pr.off .dt-pr-check { background: #E5E5EA; color: transparent; }
+.dt-pr-main { flex: 1; min-width: 0; }
+.dt-pr-name { width: 100%; border: none; background: transparent; font: inherit; font-size: 15px; font-weight: 600; padding: 0; color: var(--color-text); }
+.dt-pr-main small { font-size: 11px; color: #8E8E93; }
+.dt-pr-g { display: flex; align-items: center; gap: 2px; background: #F2F2F7; border-radius: 8px; padding: 4px 6px; }
+.dt-pr-grams { width: 44px; border: none; background: transparent; font: inherit; font-size: 14px; text-align: right; }
+.dt-pr-g span { font-size: 12px; color: #8E8E93; }
+.dt-pr-kcal { width: 64px; text-align: right; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.dt-photo-total { margin: 10px 0 4px; font-size: 13px; color: #48484A; text-align: center; }
